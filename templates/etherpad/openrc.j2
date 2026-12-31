@@ -1,0 +1,26 @@
+#!/sbin/openrc-run
+
+name="etherpad"
+description="Etherpad, the collaborative editor"
+
+# supervise-daemon keeps the process alive (the systemd unit's Restart=always
+# equivalent) and offers output_log/error_log for the legacy log dir layout.
+supervisor=supervise-daemon
+command="{{ npm_path_detected }}/pnpm"
+command_args="--filter ep_etherpad-lite run prod"
+command_user="{{ deploy_user }}:{{ deploy_user }}"
+directory="{{ etherpad_root }}"
+output_log="{{ etherpad_log_dir }}/access.log"
+error_log="{{ etherpad_log_dir }}/error.log"
+
+export NODE_ENV=production
+# prepend (never replace) PATH: openrc-run sources this file and later
+# resolves ebegin/eend/mountinfo from /lib/rc/bin via PATH — a hard replace
+# breaks openrc's own reporting ("ebegin: not found" -> bogus "failed to
+# start" verdicts).
+export PATH="{{ npm_path_detected }}:$PATH"
+
+depend() {
+    need net
+    use logger
+}

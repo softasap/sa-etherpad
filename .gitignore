@@ -6,3 +6,7 @@ local*.sh
 __pycache__/
 **/*/__pycache__
 *.pyc
+.venv
+.ai-files/
+.ansible/
+.python-version

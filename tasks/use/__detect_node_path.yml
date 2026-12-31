@@ -1,0 +1,44 @@
+---
+# sa-etherpad — detect node/npm location for the deploy user (system vs nvm).
+# Legacy detection logic preserved; upgraded to resolve home via passwd
+# (legacy "~" probes broke under become) and fixed the string-as-bool
+# `become: "{{ deploy_user }}"` bug (now become: true + become_user).
+# Sets: npm_path_detected (dir containing npm/node — the nvm bin dir on the
+# nvm path), npm_is_global (false when npm resolves into an .nvm tree).
+- name: Etherpad | Detect node location source file
+  ansible.builtin.shell: |
+    if [[ -f {{ deploy_user_home | default('/home/' + deploy_user) }}/.nvm/nvm.sh ]]; then echo {{ deploy_user_home | default('/home/' + deploy_user) }}/.nvm/nvm.sh;
+    elif [[ -f {{ deploy_user_home | default('/home/' + deploy_user) }}/.profile ]]; then echo {{ deploy_user_home | default('/home/' + deploy_user) }}/.profile;
+    elif [[ -f {{ deploy_user_home | default('/home/' + deploy_user) }}/.bashrc ]]; then echo {{ deploy_user_home | default('/home/' + deploy_user) }}/.bashrc;
+    else echo "";
+    fi
+  become: true
+  become_user: "{{ deploy_user }}"
+  changed_when: false
+  args:
+    executable: /bin/bash
+  register: nvm_detect_raw
+
+- name: Etherpad | Set source prefix fact (non-empty only for nvm setups)
+  ansible.builtin.set_fact:
+    npm_source_prefix: "source {{ nvm_detect_raw.stdout }} &&"
+  when: nvm_detect_raw.stdout != ""
+
+- name: Etherpad | Detect npm directory
+  ansible.builtin.shell: '{{ npm_source_prefix | default("") }} dirname "`which npm`"'
+  changed_when: false
+  failed_when: false
+  args:
+    executable: /bin/bash
+  become: true
+  become_user: "{{ deploy_user }}"
+  register: npm_path_detected_raw
+
+- name: Etherpad | Set detected npm facts (fallback to /usr/bin when npm not on the user PATH)
+  ansible.builtin.set_fact:
+    npm_path_detected: "{{ (npm_path_detected_raw.stdout | trim) if not npm_path_detected_raw is failed and (npm_path_detected_raw.stdout | trim | length) > 0 else '/usr/bin' }}"
+    npm_is_global: "{{ (npm_path_detected_raw.stdout.find('.nvm') == -1) if not npm_path_detected_raw is failed else true }}"
+
+- name: Etherpad | Report detected npm location
+  ansible.builtin.debug:
+    msg: "npm path {{ npm_path_detected }}, global install: {{ npm_is_global }}"

@@ -1,0 +1,4 @@
+- src: softasap.sa-nginx
+  name: sa-nginx
+- src: softasap.sa-etherpad
+  name: sa-etherpad

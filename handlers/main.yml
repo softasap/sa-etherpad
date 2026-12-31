@@ -1,2 +1,14 @@
 ---
-# handlers file for sa-etherpad
+# sa-etherpad handlers — legacy handlers/main.yml was empty; the port adds
+# the real restart flow: config/unit templates notify these.
+- name: Daemon reload
+  ansible.builtin.systemd:
+    daemon_reload: true
+  become: true
+  when: ansible_service_mgr == 'systemd'
+
+- name: Restart etherpad
+  ansible.builtin.service:
+    name: etherpad
+    state: restarted
+  become: true

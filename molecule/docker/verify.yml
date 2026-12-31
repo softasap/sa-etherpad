@@ -1,0 +1,181 @@
+---
+# Verify sa-etherpad: service live at the pinned version, and the GOLD
+# round-trip — a REAL pad is created through etherpad's HTTP API (apikey
+# auth, the 1.x-style headless path the role pins settings to) with a
+# unique control-side payload, read back through getText and asserted
+# against the expected value, then proven across a service restart
+# (payload persistence through the dirty db + node app boot).
+- name: Verify sa-etherpad installation
+  hosts: all
+  gather_facts: true
+  become: true
+  vars:
+    # keep in sync with the role defaults (verify is a separate play —
+    # role defaults are NOT loaded here, sa-redis verify-var-precedence
+    # lesson)
+    deploy_user: "etherpad"
+    etherpad_version: "3.5.0"
+    etherpad_install_dir: /opt/etherpad
+    etherpad_listen_port: 9001
+    etherpad_root: "{{ etherpad_install_dir }}/etherpad-{{ etherpad_version }}"
+    gold_api_version: "1.3.1"
+
+  tasks:
+    - name: Verify | Display role under test
+      ansible.builtin.debug:
+        var: role_under_test
+
+    # --- service liveness ---
+    - name: Verify | Assert etherpad service is active (systemd)
+      ansible.builtin.command: systemctl is-active etherpad.service
+      changed_when: false
+      when: ansible_service_mgr == 'systemd'
+      register: etherpad_active_systemd
+
+    - name: Verify | Assert systemctl reports active
+      ansible.builtin.assert:
+        that:
+          - etherpad_active_systemd.stdout | trim == 'active'
+        fail_msg: "etherpad.service not active: {{ etherpad_active_systemd.stdout | trim }}"
+        success_msg: "etherpad.service active (systemd)"
+      when: ansible_service_mgr == 'systemd'
+
+    - name: Verify | Assert etherpad service is started (OpenRC)
+      ansible.builtin.command: rc-service etherpad status
+      changed_when: false
+      when: ansible_service_mgr != 'systemd'
+      register: etherpad_active_openrc
+
+    - name: Verify | Assert rc-service reports started
+      ansible.builtin.assert:
+        that:
+          - etherpad_active_openrc.stdout | trim == 'started'
+        fail_msg: "etherpad not started (OpenRC): {{ etherpad_active_openrc.stdout | trim }}"
+        success_msg: "etherpad started (OpenRC)"
+      when: ansible_service_mgr != 'systemd'
+
+    - name: Verify | Assert etherpad service is enabled for boot (systemd)
+      ansible.builtin.command: systemctl is-enabled etherpad.service
+      changed_when: false
+      when: ansible_service_mgr == 'systemd'
+      register: etherpad_enabled
+
+    - name: Verify | Assert etherpad enabled
+      ansible.builtin.assert:
+        that:
+          - etherpad_enabled.stdout | trim == 'enabled'
+        success_msg: "etherpad.service enabled for boot"
+        fail_msg: "etherpad.service not enabled: {{ etherpad_enabled.stdout | default('n/a') }}"
+      when: ansible_service_mgr == 'systemd'
+
+    - name: Verify | Assert etherpad registered in default runlevel (OpenRC)
+      ansible.builtin.command: rc-update show default
+      changed_when: false
+      register: etherpad_rc_update
+      when: ansible_service_mgr != 'systemd'
+
+    - name: Verify | Assert etherpad found in default runlevel (OpenRC)
+      ansible.builtin.assert:
+        that:
+          - etherpad_rc_update.stdout is search('etherpad')
+        fail_msg: "etherpad not registered in the default runlevel"
+        success_msg: "etherpad registered for boot (OpenRC default runlevel)"
+      when: ansible_service_mgr != 'systemd'
+
+    # --- version assert (pinned release) ---
+    - name: Verify | Slurp the installed src/package.json
+      ansible.builtin.slurp:
+        src: "{{ etherpad_root }}/src/package.json"
+      register: etherpad_pkg_json
+
+    - name: Verify | Assert installed etherpad matches the pin
+      ansible.builtin.assert:
+        that:
+          - (etherpad_pkg_json.content | b64decode | from_json).version == etherpad_version
+        fail_msg: "installed etherpad {{ (etherpad_pkg_json.content | b64decode | from_json).version }} != pinned {{ etherpad_version }}"
+        success_msg: "etherpad {{ etherpad_version }} installed at {{ etherpad_root }}"
+
+    # --- node runtime (the etherpad engine) ---
+    - name: Verify | node --version runs under the deploy user (login shell sources nvm)
+      ansible.builtin.shell: bash -lc 'node --version'
+      changed_when: false
+      become: true
+      become_user: "{{ deploy_user }}"
+      register: node_version
+
+    - name: Verify | Report observed node version
+      ansible.builtin.debug:
+        msg: "observed node {{ node_version.stdout | trim }} on {{ ansible_distribution }} {{ ansible_distribution_version }} ({{ ansible_os_family }})"
+
+    # --- GOLD: real pad via the HTTP API ---
+    - name: Verify | Generate unique gold payload + pad id
+      ansible.builtin.set_fact:
+        gold_payload: "sa-etherpad-gold-{{ inventory_hostname }}-{{ ansible_date_time.iso8601 }}-{{ 100000 | random }}"
+        gold_pad_id: "gold-{{ ansible_date_time.epoch }}-{{ 100000 | random }}"
+
+    - name: Verify | Web route answers (pad UI)
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ etherpad_listen_port }}/"
+        status_code: 200
+      register: etherpad_web
+
+    - name: Verify | Read the auto-generated API key
+      ansible.builtin.slurp:
+        src: "{{ etherpad_root }}/APIKEY.txt"
+      register: gold_apikey_file
+
+    - name: Verify | Create the gold pad through the HTTP API
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ etherpad_listen_port }}/api/{{ gold_api_version }}/createPad?apikey={{ gold_apikey_file.content | b64decode | trim }}&padID={{ gold_pad_id }}&text={{ gold_payload | urlencode }}"
+        status_code: 200
+      no_log: true
+      register: gold_create
+
+    - name: Verify | Assert createPad API code is ok
+      ansible.builtin.assert:
+        that:
+          - gold_create.json.code == 0
+        fail_msg: "createPad API error: {{ gold_create.json.message | default('unknown') }}"
+        success_msg: "gold pad {{ gold_pad_id }} created via HTTP API"
+
+    - name: Verify | Read the gold pad back through getText
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ etherpad_listen_port }}/api/{{ gold_api_version }}/getText?apikey={{ gold_apikey_file.content | b64decode | trim }}&padID={{ gold_pad_id }}"
+        status_code: 200
+      no_log: true
+      register: gold_read
+
+    - name: Verify | Assert served pad text equals the control-side payload
+      ansible.builtin.assert:
+        that:
+          - gold_read.json.code == 0
+          - gold_read.json.data.text | trim == gold_payload
+        fail_msg: "pad served '{{ gold_read.json.data.text | default('n/a') | trim }}' != expected '{{ gold_payload }}'"
+        success_msg: "HTTP API round-trip proven: created pad serves the control-side payload"
+
+    # --- persistence across a service restart ---
+    - name: Verify | Restart the etherpad service
+      ansible.builtin.service:
+        name: etherpad
+        state: restarted
+
+    - name: Verify | Wait for etherpad to accept connections again (bounded node boot)
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ etherpad_listen_port }}"
+        timeout: 300
+
+    - name: Verify | Read the gold pad back after the service restart
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ etherpad_listen_port }}/api/{{ gold_api_version }}/getText?apikey={{ gold_apikey_file.content | b64decode | trim }}&padID={{ gold_pad_id }}"
+        status_code: 200
+      no_log: true
+      register: gold_read_restart
+
+    - name: Verify | Assert pad content survived the service restart
+      ansible.builtin.assert:
+        that:
+          - gold_read_restart.json.code == 0
+          - gold_read_restart.json.data.text | trim == gold_payload
+        fail_msg: "pad content lost after service restart"
+        success_msg: "service restart proven: etherpad back online, pad payload intact"
