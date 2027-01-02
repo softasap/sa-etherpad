@@ -1,4 +1,11 @@
 ---
-# tasks file for sa-etherpad
-
-  - include_tasks: tasks_etherpad.yml
+# sa-etherpad — main entry.
+# Legacy include_tasks layout preserved (analyzed and upgraded, not eliminated):
+#   tasks_etherpad.yml            — the payload: user, install, settings, service
+#   tasks_nvm.yml                 — optional per-user node runtime via nvm
+#   use/__detect_node_path.yml    — detect node/npm location (nvm vs system)
+#   use/__detect_init_system.yml  — init system detection (upgraded: the
+#     ansible_service_mgr fact wins; the legacy /sbin/init probe is the
+#     fallback for hosts gathered without service facts)
+- name: Etherpad | Include etherpad payload tasks
+  ansible.builtin.include_tasks: tasks_etherpad.yml

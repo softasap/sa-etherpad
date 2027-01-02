@@ -1,97 +1,288 @@
 ---
-  - name: Etherpad | Add etherpad user
-    user: name="{{ deploy_user }}" shell="/bin/false"
-    when: options_create_etherpad_user
-    become: yes
-    tags:
-      - etherpad
+# sa-etherpad payload. Legacy flow kept and upgraded:
+#   user -> (optional nvm) -> node location -> OS deps -> install dir ->
+#   download pinned release zip -> unpack -> installDeps.sh (production
+#   profile) -> settings.json -> init system -> service.
+# Etherpad 1.6.1 -> 3.5.0 port notes:
+#   - release archives now unpack as etherpad-<version> (repo renamed
+#     ether/etherpad-lite -> ether/etherpad)
+#   - the node entrypoint moved: 1.6.1 ran
+#     node_modules/ep_etherpad-lite/node/server.js off the root; 3.x is a
+#     pnpm workspace where src/ is the ep_etherpad-lite package started via
+#     `pnpm run prod` from the release root (NODE_ENV=production,
+#     typescript executed through tsx — no build step for the server)
+#   - installDeps.sh survives upstream: it installs pnpm via npm when
+#     missing and runs `pnpm --recursive i` (production profile via
+#     ETHERPAD_PRODUCTION=1, which skips dev tooling like the admin-ui
+#     vite toolchain and playwright)
+#   - settings.json is now OWNED by the role (the legacy role never deployed
+#     one — etherpad silently fell back to the upstream template and the
+#     postgres/admin defaults in defaults/main.yml were dead). Modern key
+#     names; apikey auth mode so the HTTP API (and the molecule GOLD check)
+#     works headless the 1.x way; users block carries the admin account.
+- name: Etherpad | Add etherpad user
+  ansible.builtin.user:
+    name: "{{ deploy_user }}"
+    shell: /bin/false
+  when: options_create_etherpad_user
+  become: true
+  tags:
+    - etherpad
 
-  - include_tasks: tasks_nvm.yml
-    when: option_nodejs_install_with_nvm
+- name: Etherpad | Resolve deploy user home via passwd
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ deploy_user }}"
 
-  - name: Etherpad | Detect node location
-    include_tasks: __detect_node_path.yml
-    when: npm_path_detected is not defined
+- name: Etherpad | Set deploy user home fact
+  ansible.builtin.set_fact:
+    deploy_user_home: "{{ getent_passwd[deploy_user].4 }}"
 
-  - name: Etherpad | Install dependencies
-    apt:
-       pkg:
-        - unzip
-        - gzip
-        - git
-        - curl
-        - libssl-dev
-        - pkg-config
-        - build-essential
-       state: present
-    become: yes
-    tags:
-      - etherpad
+- name: NVM | Include nvm provisioning tasks
+  ansible.builtin.include_tasks: tasks_nvm.yml
+  when: option_nodejs_install_with_nvm
 
-  - name: Etherpad | Create installation directory
-    file: path="{{ etherpad_install_dir }}" state="directory" owner="{{ deploy_user }}" group="{{ deploy_user }}"
-    become: yes
-    tags:
-      - etherpad
+- name: Etherpad | Detect node location
+  ansible.builtin.include_tasks: use/__detect_node_path.yml
+  when: npm_path_detected is not defined
 
-  - name: Etherpad | Download distribution
-    get_url:
-      url: "https://github.com/ether/etherpad-lite/archive/{{ etherpad_version }}.zip"
-      dest: "/tmp/etherpad.zip"
-      mode: 0666
-    register: result
-    until: result is not failed
-    retries: 5
-    become: yes
-    tags:
-      - etherpad
+- name: Etherpad | Install dependencies (Debian family)
+  # build-essential/libssl-dev kept from the legacy list (node-gyp fallback
+  # for any native module without a prebuilt binary); python3 needed by gyp;
+  # unzip for the release archive; git/curl for nvm and plugins.
+  ansible.builtin.apt:
+    name:
+      - unzip
+      - gzip
+      - git
+      - curl
+      - libssl-dev
+      - pkg-config
+      - build-essential
+      - python3
+    state: present
+    update_cache: true
+    cache_valid_time: 86400
+  become: true
+  when: ansible_os_family == 'Debian'
+  tags:
+    - etherpad
 
-  - name: Etherpad | Unpack distribution
-    unarchive: src="/tmp/etherpad.zip" dest="{{ etherpad_install_dir }}" remote_src=True
-    become: yes
-    become_user: "{{ deploy_user }}"
-    tags:
-      - etherpad
+- name: Etherpad | Install dependencies (RedHat family)
+  # libatomic: node >= 22 prebuilts (official nodejs.org tarballs, which the
+  # nvm path uses) link against it; rocky9 does not ship it by default
+  # (sa-node-nvm lesson).
+  ansible.builtin.dnf:
+    name:
+      - unzip
+      - gzip
+      - git
+      - curl
+      - openssl-devel
+      - pkgconfig
+      - gcc-c++
+      - make
+      - python3
+      - libatomic
+    state: present
+  become: true
+  when: ansible_os_family == 'RedHat'
+  tags:
+    - etherpad
 
-  - name: Etherpad | Create log dir
-    file: path="{{ etherpad_log_dir }}" state="directory" owner="{{ deploy_user }}" group="{{ deploy_user }}" mode="0755"
-    when: docker_test is not defined
-    become: yes
-    tags:
-      - etherpad
+- name: Etherpad | Install dependencies (Alpine)
+  # update_cache: the generic/alpine319 box image bakes a stale package
+  # index (repos point at v3.18 while the box claims 3.19) — without a
+  # refresh apk transactions roll back on "package mentioned in index not
+  # found".
+  community.general.apk:
+    name:
+      - unzip
+      - gzip
+      - git
+      - curl
+      - libssl3
+      - pkgconfig
+      - build-base
+      - python3
+    state: present
+    update_cache: true
+  become: true
+  when: ansible_os_family == 'Alpine'
+  tags:
+    - etherpad
 
-  - name: Etherpad | Install node dependencies
-    shell: "./installDeps.sh"
-    args:
-      chdir: "{{ etherpad_install_dir }}/etherpad-lite-{{ etherpad_version }}/bin"
-    become: "yes"
-    become_user: "{{ deploy_user }}"
-    environment:
-      PATH: "{{ npm_path_detected }}:{{ ansible_env.PATH }}"       # can be different depending on nvm version
-    tags:
-      - etherpad
-      - skip_ansible_lint
+- name: Etherpad | Create installation directory
+  ansible.builtin.file:
+    path: "{{ etherpad_install_dir }}"
+    state: directory
+    owner: "{{ deploy_user }}"
+    group: "{{ deploy_user }}"
+    mode: "0755"
+  become: true
+  tags:
+    - etherpad
 
-  - include_tasks: __detect_init_system.yml
-    when: upstart_system is not defined
+- name: Etherpad | Download distribution {{ etherpad_version }}
+  ansible.builtin.get_url:
+    url: "https://github.com/ether/etherpad/archive/{{ etherpad_version }}.zip"
+    dest: /tmp/etherpad-{{ etherpad_version }}.zip
+    mode: "0644"
+  register: etherpad_download
+  until: etherpad_download is not failed
+  retries: 5
+  become: true
+  tags:
+    - etherpad
 
-  - name: Etherpad | Configure upstart
-    template: src="{{ role_dir }}/templates/etherpad/upstart.j2" dest="/etc/init/etherpad.conf"
-    when: upstart_system == "upstart"
-    become: yes
-    tags:
-      - etherpad
+- name: Etherpad | Unpack distribution
+  ansible.builtin.unarchive:
+    src: /tmp/etherpad-{{ etherpad_version }}.zip
+    dest: "{{ etherpad_install_dir }}"
+    remote_src: true
+    owner: "{{ deploy_user }}"
+    group: "{{ deploy_user }}"
+  become: true
+  tags:
+    - etherpad
 
-  - name: Etherpad | Configure systemd
-    template: src="{{ role_dir }}/templates/etherpad/systemd.service.j2" dest="/etc/systemd/system/etherpad.service"
-    when: upstart_system == "systemd"
-    become: yes
-    tags:
-      - etherpad
+- name: Etherpad | Set install root fact
+  ansible.builtin.set_fact:
+    etherpad_root: "{{ etherpad_install_dir }}/etherpad-{{ etherpad_version }}"
 
-  - name: Etherpad | Enable service
-    service: name="etherpad" state="started" enabled="yes"
-    when: docker_test is not defined
-    become: yes
-    tags:
-      - etherpad
+- name: Etherpad | Create var directory (dirty db, api key, caches)
+  ansible.builtin.file:
+    path: "{{ etherpad_root }}/var"
+    state: directory
+    owner: "{{ deploy_user }}"
+    group: "{{ deploy_user }}"
+    mode: "0755"
+  become: true
+  tags:
+    - etherpad
+
+- name: Etherpad | Create log dir
+  ansible.builtin.file:
+    path: "{{ etherpad_log_dir }}"
+    state: directory
+    owner: "{{ deploy_user }}"
+    group: "{{ deploy_user }}"
+    mode: "0755"
+  become: true
+  tags:
+    - etherpad
+
+- name: Etherpad | Install node dependencies (production profile)
+  # bin/installDeps.sh: ensures pnpm (npm -g install pnpm when missing —
+  # lands next to node, i.e. the nvm bin dir on the nvm path) and runs
+  # `pnpm --recursive i --production` under ETHERPAD_PRODUCTION=1.
+  # Guarded by pnpm's node_modules/.modules.yaml marker so re-runs are
+  # no-ops (idempotence); a version bump lands in a fresh directory and
+  # reinstalls.
+  ansible.builtin.shell: ETHERPAD_PRODUCTION=1 ./bin/installDeps.sh
+  args:
+    chdir: "{{ etherpad_root }}"
+    executable: /bin/bash
+    creates: "{{ etherpad_root }}/node_modules/.modules.yaml"
+  become: true
+  become_user: "{{ deploy_user }}"
+  environment:
+    PATH: "{{ npm_path_detected }}:{{ ansible_env.PATH | default('/usr/local/bin:/usr/bin:/bin') }}"
+  tags:
+    - etherpad
+
+- name: Etherpad | Deploy settings.json
+  # no_log: the rendered template carries etherpad_admin_pwd / etherpad_db_pwd
+  ansible.builtin.template:
+    src: etherpad/settings.json.j2
+    dest: "{{ etherpad_root }}/settings.json"
+    owner: "{{ deploy_user }}"
+    group: "{{ deploy_user }}"
+    mode: "0640"
+  no_log: true
+  notify:
+    - Restart etherpad
+  become: true
+  tags:
+    - etherpad
+
+- name: Init | Detect init system
+  ansible.builtin.include_tasks: use/__detect_init_system.yml
+  when: etherpad_service_mgr is not defined
+
+- name: SELinux | Label the nvm node tree executable (RedHat enforcing hosts)
+  # The service unit execs node/pnpm from the per-user nvm tree under the
+  # deploy user's home (0700, user_home_t). On RHEL9 targeted policy
+  # unconfined_service_t (what User= services run as) may NOT execute
+  # user_home_t — systemd fails the unit with 203/EXEC "Failed to locate
+  # executable" even though the binary runs fine from a user shell. The
+  # scoped bin_t label on the node versions subtree is the standard
+  # "service runs binaries from a nonstandard dir" adaptation; the rest of
+  # the home keeps user_home_t.
+  when:
+    - ansible_os_family == 'RedHat'
+    - ansible_selinux is defined
+    - ansible_selinux.status | default('disabled') == 'enabled'
+  block:
+    - name: SELinux | Install policycoreutils tooling
+      ansible.builtin.package:
+        name: policycoreutils-python-utils
+        state: present
+      become: true
+
+    - name: SELinux | Add bin_t file context for the nvm node versions tree
+      community.general.sefcontext:
+        target: "/home/{{ deploy_user }}/.nvm/versions(/.*)?"
+        setype: bin_t
+        state: present
+      become: true
+
+    # MUST run synchronously and BEFORE the unit is written/started: the
+    # service execs node/pnpm from this tree; if the relabel only happened
+    # in an end-of-play handler the first start would crash-loop under
+    # SELinux (203/EXEC) and the bounded wait_for would time out on fresh
+    # hosts. restorecon on an already-labeled tree is a no-op.
+    - name: SELinux | Apply the file context to the nvm tree
+      ansible.builtin.command: restorecon -R /home/{{ deploy_user }}/.nvm/versions
+      changed_when: false
+      become: true
+
+- name: Etherpad | Configure systemd unit
+  ansible.builtin.template:
+    src: etherpad/systemd.service.j2
+    dest: /etc/systemd/system/etherpad.service
+    mode: "0644"
+  notify:
+    - Daemon reload
+    - Restart etherpad
+  when: etherpad_service_mgr == 'systemd'
+  become: true
+  tags:
+    - etherpad
+
+- name: Etherpad | Configure OpenRC unit
+  ansible.builtin.template:
+    src: etherpad/openrc.j2
+    dest: /etc/init.d/etherpad
+    mode: "0755"
+  when: etherpad_service_mgr == 'openrc'
+  become: true
+  tags:
+    - etherpad
+
+- name: Etherpad | Enable service
+  ansible.builtin.service:
+    name: etherpad
+    state: started
+    enabled: true
+  become: true
+  tags:
+    - etherpad
+
+- name: Etherpad | Wait for etherpad to accept connections (first boot compiles caches)
+  ansible.builtin.wait_for:
+    host: 127.0.0.1
+    port: "{{ etherpad_listen_port }}"
+    timeout: 300
+  tags:
+    - etherpad

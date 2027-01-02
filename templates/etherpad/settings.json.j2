@@ -1,0 +1,63 @@
+/*
+ * sa-etherpad managed settings.json (Etherpad 3.x key names; JSONC —
+ * comments allowed, the loader uses jsonc-parser).
+ *
+ * This file is owned by the role: it carries the admin account, the
+ * listen address and the database wiring. The legacy role never deployed a
+ * settings.json — etherpad silently fell back to the upstream template and
+ * the postgres/admin defaults shipped in defaults/main.yml were dead. The
+ * port makes them real (see README).
+ *
+ * authenticationMethod is pinned to "apikey": the HTTP API then
+ * authenticates with the auto-generated APIKEY.txt exactly like etherpad
+ * 1.x did (the 3.x default "sso" requires OAuth client_credentials JWTs
+ * and breaks headless API usage). Pads stay open (requireAuthentication
+ * stays false — the 1.x default). The admin account below still unlocks
+ * /admin (HTTP basic auth when no auth plugin handles authentication).
+ */
+{
+  "title": "Etherpad",
+
+  "ip": "{{ etherpad_listen_ip }}",
+  "port": {{ etherpad_listen_port }},
+
+  {% if option_create_etherpad_db %}
+  /* External database (provision it before applying this role —
+   * softasap sa-mysql / sa-postgres / sa-mariadb; this role never
+   * installs a database server, same as the legacy role). */
+  "dbType": "{{ etherpad_db_type }}",
+  "dbSettings": {
+    {% if etherpad_db_type == 'sqlite' %}
+    "filename": "var/etherpad.db"
+    {% else %}
+    "user": "{{ etherpad_db_user }}",
+    "host": "{{ etherpad_db_host }}",
+    "port": {{ etherpad_db_port }},
+    "password": "{{ etherpad_db_pwd }}",
+    "database": "{{ etherpad_db }}",
+    "charset": "utf8mb4"
+    {% endif %}
+  },
+  {% else %}
+  /* Bundled dirty db (dev/test profile — the legacy out-of-the-box
+   * behavior; do not use for production, switch option_create_etherpad_db
+   * on). */
+  "dbType": "dirty",
+  "dbSettings": {
+    "filename": "var/dirty.db"
+  },
+  {% endif %}
+
+  /* Admin account for /admin. Override etherpad_admin_pwd before
+   * production use — the default is an explicit change-me placeholder. */
+  "users": {
+    "admin": {
+      "password": "{{ etherpad_admin_pwd }}",
+      "is_admin": true
+    }
+  },
+
+  "authenticationMethod": "apikey",
+
+  "loglevel": "INFO"
+}

@@ -1,0 +1,32 @@
+---
+# sa-etherpad — init system detection. Legacy probed /sbin/init --version,
+# systemctl and /etc/init.d/cron via a bash heuristic (upstart era). Upgraded,
+# not eliminated: the ansible_service_mgr fact (present on any gathered host)
+# wins; the legacy probe remains the fallback for hosts without the fact and
+# maps the upstart/sysv answers onto systemd-style handling (all supported
+# platforms are systemd or OpenRC; the dead upstart branch — and its
+# templates/etherpad/upstart.j2 unit — is dropped, see README "Drops").
+# Sets: etherpad_service_mgr ('systemd' | 'openrc').
+- name: Init | Use the service manager fact when available
+  ansible.builtin.set_fact:
+    etherpad_service_mgr: "{{ 'openrc' if ansible_service_mgr == 'openrc' else 'systemd' }}"
+  when: ansible_service_mgr is defined
+
+- name: Init | Legacy probe fallback (no service manager fact)
+  when: ansible_service_mgr is not defined
+  block:
+    - name: Init | Probe init system
+      ansible.builtin.shell: |
+        if [[ `systemctl` =~ -\.mount ]]; then echo systemd;
+        elif [[ -f /etc/init.d/cron && ! -h /etc/init.d/cron ]]; then echo sysv-init;
+        else echo {{ ansible_service_mgr | default('UNKNOWN') }};
+        fi
+      become: true
+      changed_when: false
+      args:
+        executable: /bin/bash
+      register: init_detect_raw
+
+    - name: Init | Map probed init system onto the service branches
+      ansible.builtin.set_fact:
+        etherpad_service_mgr: "{{ 'openrc' if init_detect_raw.stdout == 'openrc' else 'systemd' }}"

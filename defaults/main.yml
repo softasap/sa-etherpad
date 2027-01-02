@@ -1,25 +1,70 @@
 ---
-# defaults file for sa-etherpad
+# sa-etherpad — Etherpad collaborative editor, installed from the upstream
+# release archive under a dedicated deploy user, service wired for boot
+# (systemd / OpenRC).
+#
+# Interface (preserved from the legacy role):
+#   deploy_user                    — OS user running the etherpad process
+#                                    (default: etherpad)
+#   options_create_etherpad_user   — create the deploy user
+#   option_nodejs_install_with_nvm — provision node via nvm (per-user)
+#   etherpad_install_dir           — base dir; the release unpacks to
+#                                    {{ etherpad_install_dir }}/etherpad-{{ etherpad_version }}
+#   etherpad_version               — pinned etherpad release
+#   option_create_etherpad_db      — render the database block into
+#                                    settings.json (postgres / mysql / sqlite)
+#   etherpad_db_*                  — database wiring (see below)
+#   etherpad_admin_pwd             — admin account password in settings.json
+#
+# Version policy (§2i, verified live 2026-12-30):
+#   etherpad_version 1.6.1 (2018) -> 3.5.0 — current upstream stable
+#     (https://github.com/ether/etherpad/releases; repo renamed
+#     ether/etherpad-lite -> ether/etherpad; 1.x/2.x are end of life).
+#   nvm_version 0.31.1 -> 0.42.0 (current nvm release).
+#   nodejs_version 6.9.2 -> 26.15.1 — etherpad 3.x requires node >= 24
+#     (engines in src/package.json); 26 "Lithium" is the current LTS line.
+#
+# Honest defaults (legacy declared-but-dead flags made observable, sa-node-nvm
+# precedent):
+#   option_create_etherpad_db defaulted true in the legacy role but NO task
+#   ever used it — the observable legacy behavior was etherpad on its bundled
+#   dirty db (settings copied from the upstream template). The flag is now
+#   real: true renders the configured etherpad_db_* block into settings.json
+#   (the database server itself is expected to be pre-provisioned externally —
+#   pair with the softasap sa-mysql / sa-postgres / sa-mariadb roles — the
+#   legacy role never installed a database server either). Default is false
+#   so the out-of-the-box install boots on the bundled dirty db.
+#   etherpad_admin_pwd default is an explicit change-me placeholder: the role
+#   refuses to invent a "secret" and tasks touching it run with no_log.
+root_dir: "{{ role_path }}"
+role_dir: "{{ role_path }}"
 
-  role_dir: "{{ role_path }}"
-  deploy_user: "etherpad"
+deploy_user: "etherpad"
 
-  options_create_etherpad_user: true
-  option_create_etherpad_db: true
-  option_nodejs_install_with_nvm: true
+options_create_etherpad_user: true
+option_create_etherpad_db: false
+option_nodejs_install_with_nvm: true
 
-  etherpad_install_dir: /opt/etherpad
-  etherpad_log_dir: /var/log/etherpad-lite
-  etherpad_admin_pwd: rTLEtHORticIon # override !
-  etherpad_version: 1.6.1
+etherpad_install_dir: /opt/etherpad
+etherpad_log_dir: /var/log/etherpad-lite
+etherpad_listen_ip: 0.0.0.0
+etherpad_listen_port: 9001
+etherpad_admin_pwd: "change-me-strong-password" # override! (no_log: tasks that touch it)
+etherpad_version: 3.5.0
 
-  etherpad_db_type: postgres
-  etherpad_db_user: etherpad
-  etherpad_db_pwd: OrIOugHBrAMASI  # override !
-  etherpad_db: etherpad
+# Database wiring (used only when option_create_etherpad_db is true).
+# etherpad_db_type: postgres | mysql | mariadb | sqlite (ueberdb2 drivers).
+# The database server is NOT installed by this role — provision it before
+# (softasap sa-mysql / sa-postgres / sa-mariadb roles).
+etherpad_db_type: postgres
+etherpad_db_host: localhost
+etherpad_db_port: 5432
+etherpad_db_user: etherpad
+etherpad_db_pwd: "change-me-db-password" # override! (no_log: tasks that touch it)
+etherpad_db: etherpad
 
-  nvm_version: 0.31.1
-  nodejs_version: "6.9.2"
-  option_nodejs_link_globally: false
-  option_integrate_w_bash: false
-  option_integrate_w_zsh: false
+nvm_version: "0.42.0" # current nvm upstream release (bumped from legacy 0.31.1)
+nodejs_version: "26.15.1" # exact pin; etherpad 3.x floor is node >= 24 (bumped from legacy 6.9.2)
+option_nodejs_link_globally: false
+option_integrate_w_bash: false
+option_integrate_w_zsh: false
